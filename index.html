@@ -1,0 +1,30 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#1e5aa8">
+<title>Control de Asistencia</title>
+<link rel="stylesheet" href="estilos.css">
+<script>
+function mostrarProblema(texto) {
+  var a = document.getElementById('app');
+  if (a && !a.querySelector('main, header')) {
+    a.innerHTML = '<p style="padding:1.2rem;font-family:sans-serif;color:#c0392b">' + texto + '</p>';
+  }
+}
+function falta(nombre) {
+  mostrarProblema('No se encontró el archivo <b>' + nombre + '</b>. Tiene que estar en la misma carpeta que index.html.');
+}
+window.addEventListener('error', function (e) {
+  mostrarProblema('Ocurrió un error al cargar la página: ' + e.message);
+});
+</script>
+</head>
+<body>
+<div id="app"><p style="padding:1.2rem;font-family:sans-serif">Cargando...</p></div>
+<div id="aviso" class="aviso" role="status"></div>
+<script src="datos.js" onerror="falta('datos.js')"></script>
+<script src="app.js" onerror="falta('app.js')"></script>
+</body>
+</html>
