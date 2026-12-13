@@ -5,7 +5,7 @@ const esc = t => String(t == null ? '' : t).replace(/[&<>"']/g, c => ({ '&': '&a
 const raiz = $('#app');
 const ROLES = { admin: 'Administrador', docente: 'Docente', estudiante: 'Estudiante' };
 const MENUS = {
-  admin: [['usuarios', 'Usuarios'], ['materias', 'Materias'], ['respaldo', 'Respaldo'], ['cuenta', 'Mi cuenta']],
+  admin: [['usuarios', 'Usuarios'], ['materias', 'Materias'], ['respaldo', 'Informes'], ['cuenta', 'Mi cuenta']],
   docente: [['asistencia', 'Asistencia'], ['lecciones', 'Lecciones y notas'], ['cuenta', 'Mi cuenta']],
   estudiante: [['resumen', 'Mi asistencia'], ['lecciones', 'Lecciones y notas'], ['boleta', 'Boleta final'], ['cuenta', 'Mi cuenta']]
 };
@@ -228,19 +228,75 @@ function vistaMaterias() {
   });
 }
 
-function vistaRespaldo() {
-  $('#contenido').innerHTML = `<section class="tarjeta"><h2>Copia de los datos</h2>
-    <p>La información está guardada en línea y se comparte entre todos los dispositivos. Aquí puedes descargar una copia en un archivo, por si la necesitas.</p>
-    <p><button id="exportar" class="boton">Descargar copia</button></p></section>`;
+function datosInforme() {
+  const e = Datos.e;
+  const persona = id => e.usuarios.find(u => u.id === id) || { nombre: '(eliminado)', cedula: '' };
+  const materia = id => e.materias.find(m => m.id === id) || { nombre: '(eliminada)', curso: '' };
+  const estados = { P: 'Presente', F: 'Falta', J: 'Justificada' };
 
-  $('#exportar').onclick = () => {
-    const url = URL.createObjectURL(new Blob([Datos.exportar()], { type: 'application/json' }));
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = 'copia-asistencia-' + hoy() + '.json';
-    a.click();
-    URL.revokeObjectURL(url);
+  const usuarios = e.usuarios.slice()
+    .sort((a, b) => a.rol.localeCompare(b.rol) || porNombre(a, b))
+    .map(u => [u.nombre, u.cedula, ROLES[u.rol], u.curso || '']);
+
+  const asistencia = e.asistencia.slice()
+    .sort((a, b) => b.fecha.localeCompare(a.fecha) || materia(a.materiaId).nombre.localeCompare(materia(b.materiaId).nombre, 'es'))
+    .map(a => {
+      const m = materia(a.materiaId);
+      const u = persona(a.estudianteId);
+      return [a.fecha, m.curso, m.nombre, u.nombre, u.cedula, estados[a.estado] || a.estado];
+    });
+
+  const notas = [];
+  e.lecciones.slice().sort((a, b) => b.fecha.localeCompare(a.fecha)).forEach(l => {
+    const m = materia(l.materiaId);
+    Object.keys(l.notas || {}).forEach(id => {
+      notas.push([m.nombre, m.curso, l.titulo, l.fecha, persona(id).nombre, Number(l.notas[id]).toFixed(2)]);
+    });
+  });
+
+  const resultados = [];
+  e.materias.forEach(m => estudiantesDe(m).forEach(u => {
+    const p = promedio(notasDe(m.id, u.id));
+    resultados.push([m.nombre, m.curso, u.nombre, p == null ? '-' : p.toFixed(2), p == null ? 'Sin notas' : estadoNota(p, true)[0]]);
+  }));
+
+  return [
+    { clave: 'usuarios', titulo: 'Usuarios', cols: ['Nombre', 'Cédula', 'Tipo', 'Curso'], filas: usuarios },
+    { clave: 'asistencia', titulo: 'Asistencia', cols: ['Fecha', 'Curso', 'Materia', 'Estudiante', 'Cédula', 'Estado'], filas: asistencia },
+    { clave: 'notas', titulo: 'Notas por lección', cols: ['Materia', 'Curso', 'Lección', 'Fecha', 'Estudiante', 'Nota'], filas: notas },
+    { clave: 'resultados', titulo: 'Resultados finales', cols: ['Materia', 'Curso', 'Estudiante', 'Promedio', 'Estado'], filas: resultados }
+  ];
+}
+
+function descargarCSV(nombre, cols, filas) {
+  const celda = v => {
+    let s = String(v == null ? '' : v);
+    if (/^[=+@]/.test(s)) s = "'" + s;
+    return '"' + s.replace(/"/g, '""') + '"';
   };
+  const texto = '\uFEFF' + [cols].concat(filas).map(f => f.map(celda).join(';')).join('\r\n');
+  const url = URL.createObjectURL(new Blob([texto], { type: 'text/csv;charset=utf-8' }));
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = nombre + '-' + hoy() + '.csv';
+  a.click();
+  URL.revokeObjectURL(url);
+}
+
+function vistaRespaldo() {
+  const tablas = datosInforme();
+  $('#contenido').innerHTML = `<section class="tarjeta"><h2>Informes de los datos</h2>
+    <p>La información está guardada en línea y se comparte entre todos los dispositivos. Aquí puedes ver el informe completo, descargar cada tabla para abrirla en Excel o imprimirla y guardarla en PDF.</p>
+    <button class="boton noimprimir" onclick="window.print()">Imprimir o guardar como PDF</button></section>
+    ${tablas.map((t, i) => `<section class="tarjeta"><h2>${t.titulo} (${t.filas.length})</h2>
+      <p class="noimprimir"><button class="mini" data-csv="${i}">Descargar para Excel</button></p>
+      ${t.filas.length ? `<div class="tabla"><table><thead><tr>${t.cols.map(c => `<th>${c}</th>`).join('')}</tr></thead><tbody>
+        ${t.filas.map(f => `<tr>${f.map(c => `<td>${esc(c)}</td>`).join('')}</tr>`).join('')}</tbody></table></div>` : '<p class="vacio">Sin registros todavía.</p>'}</section>`).join('')}`;
+
+  $$('[data-csv]').forEach(b => b.onclick = () => {
+    const t = tablas[b.dataset.csv];
+    descargarCSV(t.clave, t.cols, t.filas);
+  });
 }
 
 function vistaCuenta() {
