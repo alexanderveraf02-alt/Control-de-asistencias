@@ -4,7 +4,7 @@ import {
   onAuthStateChanged, updatePassword, reauthenticateWithCredential, EmailAuthProvider
 } from 'https://www.gstatic.com/firebasejs/10.14.1/firebase-auth.js';
 import {
-  getFirestore, collection, getDocs, getDoc, setDoc, doc, writeBatch
+  getFirestore, collection, getDocs, getDoc, setDoc, deleteDoc, doc, writeBatch
 } from 'https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js';
 import { firebaseConfig } from './firebase-config.js';
 
@@ -16,7 +16,8 @@ const COLECCIONES = ['usuarios', 'materias', 'asistencia', 'lecciones'];
 const estado = { usuarios: [], materias: [], asistencia: [], lecciones: [] };
 let base = { usuarios: new Map(), materias: new Map(), asistencia: new Map(), lecciones: new Map() };
 
-const correo = cedula => cedula + '@asistencia.local';
+const correoLegado = cedula => cedula + '@asistencia.local';
+const correoNuevo = cedula => cedula + '.' + Math.random().toString(36).slice(2, 8) + '@asistencia.local';
 
 function traducir(err) {
   const c = err && (err.code || '');
@@ -80,10 +81,12 @@ const api = {
 
   async crearAdmin(nombre, cedula, clave) {
     try {
-      const cred = await createUserWithEmailAndPassword(auth, correo(cedula), clave);
+      const correoAcceso = correoNuevo(cedula);
+      const cred = await createUserWithEmailAndPassword(auth, correoAcceso, clave);
       const perfil = { id: cred.user.uid, rol: 'admin', cedula, nombre };
       const lote = writeBatch(db);
       lote.set(doc(db, 'usuarios', perfil.id), perfil);
+      lote.set(doc(db, 'accesos', cedula), { correo: correoAcceso });
       lote.set(doc(db, 'config', 'inicio'), { creado: true });
       await lote.commit();
       await cargar();
@@ -95,11 +98,16 @@ const api = {
 
   async entrar(cedula, clave) {
     try {
-      const cred = await signInWithEmailAndPassword(auth, correo(cedula), clave);
+      const acceso = await getDoc(doc(db, 'accesos', cedula));
+      const correoAcceso = acceso.exists() ? acceso.data().correo : correoLegado(cedula);
+      const cred = await signInWithEmailAndPassword(auth, correoAcceso, clave);
       const s = await getDoc(doc(db, 'usuarios', cred.user.uid));
       if (!s.exists()) {
         await signOut(auth);
         throw new Error('Esta cuenta ya no está habilitada. Consulta con el administrador.');
+      }
+      if (!acceso.exists() && s.data().cedula === cedula) {
+        await setDoc(doc(db, 'accesos', cedula), { correo: correoAcceso }).catch(() => {});
       }
       await cargar();
       return perfilLocal(cred.user.uid);
@@ -130,10 +138,17 @@ const api = {
   async crearUsuario(d) {
     const secundaria = initializeApp(firebaseConfig, 'secundaria' + Date.now());
     try {
-      const cred = await createUserWithEmailAndPassword(getAuth(secundaria), correo(d.cedula), d.clave);
+      const ocupada = estado.usuarios.some(u => u.cedula === d.cedula)
+        || (await getDoc(doc(db, 'accesos', d.cedula))).exists();
+      if (ocupada) throw new Error('Esa cédula ya está registrada');
+      const correoAcceso = correoNuevo(d.cedula);
+      const cred = await createUserWithEmailAndPassword(getAuth(secundaria), correoAcceso, d.clave);
       const u = { id: cred.user.uid, rol: d.rol, cedula: d.cedula, nombre: d.nombre };
       if (d.curso) u.curso = d.curso;
-      await setDoc(doc(db, 'usuarios', u.id), u);
+      const lote = writeBatch(db);
+      lote.set(doc(db, 'usuarios', u.id), u);
+      lote.set(doc(db, 'accesos', d.cedula), { correo: correoAcceso });
+      await lote.commit();
       estado.usuarios.push(u);
       base.usuarios.set(u.id, JSON.stringify(u));
       return u;
@@ -143,6 +158,10 @@ const api = {
       await signOut(getAuth(secundaria)).catch(() => {});
       await deleteApp(secundaria).catch(() => {});
     }
+  },
+
+  async borrarAcceso(cedula) {
+    await deleteDoc(doc(db, 'accesos', cedula)).catch(() => {});
   },
 
   async cambiarClave(vieja, nueva) {

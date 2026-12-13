@@ -31,6 +31,15 @@ service cloud.firestore {
         && getAfter(/databases/$(database)/documents/usuarios/$(request.auth.uid)).data.rol == 'admin';
     }
 
+    match /accesos/{cedula} {
+      allow get: if true;
+      allow create: if esAdmin()
+        || (logueado()
+            && request.resource.data.correo == request.auth.token.email
+            && getAfter(/databases/$(database)/documents/usuarios/$(request.auth.uid)).data.cedula == cedula);
+      allow update, delete: if esAdmin();
+    }
+
     match /usuarios/{uid} {
       allow read: if existePerfil();
       allow create: if esAdmin()

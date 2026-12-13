@@ -178,6 +178,8 @@ function vistaUsuarios() {
   $$('[data-borrar]').forEach(b => b.onclick = () => {
     if (!confirm('¿Eliminar este usuario y sus registros?')) return;
     const id = b.dataset.borrar;
+    const borrado = e.usuarios.find(u => u.id === id);
+    if (borrado) Datos.borrarAcceso(borrado.cedula);
     e.usuarios = e.usuarios.filter(u => u.id !== id);
     e.asistencia = e.asistencia.filter(a => a.estudianteId !== id);
     e.lecciones.forEach(l => { if (l.notas) delete l.notas[id]; });
@@ -222,7 +224,6 @@ function vistaMaterias() {
     e.materias = e.materias.filter(m => m.id !== id);
     e.asistencia = e.asistencia.filter(a => a.materiaId !== id);
     e.lecciones = e.lecciones.filter(l => l.materiaId !== id);
-    e.notas = e.notas.filter(n => n.materiaId !== id);
     Datos.guardar();
     vistaMaterias();
   });
