@@ -1,0 +1,62 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function logueado() {
+      return request.auth != null;
+    }
+    function existePerfil() {
+      return logueado() && exists(/databases/$(database)/documents/usuarios/$(request.auth.uid));
+    }
+    function rolActual() {
+      return get(/databases/$(database)/documents/usuarios/$(request.auth.uid)).data.rol;
+    }
+    function esAdmin() {
+      return existePerfil() && rolActual() == 'admin';
+    }
+    function esDocente() {
+      return existePerfil() && rolActual() == 'docente';
+    }
+    function materiaPropia(materiaId) {
+      return exists(/databases/$(database)/documents/materias/$(materiaId))
+        && get(/databases/$(database)/documents/materias/$(materiaId)).data.docenteId == request.auth.uid;
+    }
+    function yaIniciado() {
+      return exists(/databases/$(database)/documents/config/inicio);
+    }
+
+    match /config/inicio {
+      allow read: if true;
+      allow create: if logueado() && !yaIniciado()
+        && getAfter(/databases/$(database)/documents/usuarios/$(request.auth.uid)).data.rol == 'admin';
+    }
+
+    match /usuarios/{uid} {
+      allow read: if existePerfil();
+      allow create: if esAdmin()
+        || (logueado() && request.auth.uid == uid && !yaIniciado() && request.resource.data.rol == 'admin');
+      allow update, delete: if esAdmin();
+    }
+
+    match /materias/{id} {
+      allow read: if existePerfil();
+      allow write: if esAdmin();
+    }
+
+    match /lecciones/{id} {
+      allow read: if existePerfil();
+      allow create: if esAdmin() || (esDocente() && materiaPropia(request.resource.data.materiaId));
+      allow update: if esAdmin() || (esDocente() && materiaPropia(resource.data.materiaId)
+        && materiaPropia(request.resource.data.materiaId));
+      allow delete: if esAdmin() || (esDocente() && materiaPropia(resource.data.materiaId));
+    }
+
+    match /asistencia/{id} {
+      allow read: if existePerfil();
+      allow create: if esAdmin() || (esDocente() && materiaPropia(request.resource.data.materiaId));
+      allow update: if esAdmin() || (esDocente() && materiaPropia(resource.data.materiaId)
+        && materiaPropia(request.resource.data.materiaId));
+      allow delete: if esAdmin() || (esDocente() && materiaPropia(resource.data.materiaId));
+    }
+  }
+}

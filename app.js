@@ -55,29 +55,35 @@ function estadoNota(p, completo) {
   return ['Reprobado', 'mal'];
 }
 
-function iniciar() {
-  const id = sessionStorage.getItem('sesion');
-  actual = Datos.e.usuarios.find(u => u.id === id) || null;
-  if (!actual) return pantallaAcceso();
-  vista = MENUS[actual.rol][0][0];
-  marco();
+Datos.alError = mensaje => avisar(mensaje, true);
+
+async function iniciar() {
+  const u = await Datos.sesionActual();
+  if (!u) return pantallaAcceso();
+  entrar(u);
 }
 
 function entrar(u) {
-  sessionStorage.setItem('sesion', u.id);
   actual = u;
   vista = MENUS[u.rol][0][0];
   marco();
 }
 
-function salir() {
-  sessionStorage.removeItem('sesion');
+async function salir() {
+  await Datos.salir();
   actual = null;
   pantallaAcceso();
 }
 
-function pantallaAcceso() {
-  const primero = Datos.e.usuarios.length === 0;
+async function pantallaAcceso() {
+  raiz.innerHTML = '<p style="padding:1.2rem">Cargando...</p>';
+  let primero = false;
+  try {
+    primero = !(await Datos.inicializado());
+  } catch (err) {
+    raiz.innerHTML = `<section class="tarjeta" style="margin:1rem"><p class="vacio">No se pudo conectar con Firebase. Revisa tu internet y que la base de datos esté creada.<br><small>${esc(err.message)}</small></p></section>`;
+    return;
+  }
   raiz.innerHTML = `<main class="acceso"><form id="formAcceso" class="tarjeta">
     <h1>Control de Asistencia</h1>
     <p class="sub">${primero ? 'Primer uso: crea la cuenta del administrador.' : 'Ingresa con tu cédula y tu clave.'}</p>
@@ -93,16 +99,16 @@ function pantallaAcceso() {
     const f = new FormData(ev.target);
     const cedula = f.get('cedula').trim();
     const clave = f.get('clave');
-    if (primero) {
-      if (clave !== f.get('clave2')) return avisar('Las claves no coinciden', true);
-      const u = { id: Datos.nuevoId(), rol: 'admin', nombre: f.get('nombre').trim(), cedula, clave: await Datos.cifrar(cedula, clave) };
-      Datos.e.usuarios.push(u);
-      Datos.guardar();
-      return entrar(u);
+    try {
+      if (primero) {
+        if (clave !== f.get('clave2')) return avisar('Las claves no coinciden', true);
+        entrar(await Datos.crearAdmin(f.get('nombre').trim(), cedula, clave));
+      } else {
+        entrar(await Datos.entrar(cedula, clave));
+      }
+    } catch (err) {
+      avisar(err.message, true);
     }
-    const u = Datos.e.usuarios.find(x => x.cedula === cedula);
-    if (!u || u.clave !== await Datos.cifrar(cedula, clave)) return avisar('Cédula o clave incorrectas', true);
-    entrar(u);
   });
 }
 
@@ -113,7 +119,11 @@ function marco() {
     <button id="salir" class="boton claro">Salir</button></header>
     <nav class="menu">${menu}</nav><main id="contenido" class="contenido"></main>`;
   $('#salir').onclick = salir;
-  $$('.menu button').forEach(b => b.onclick = () => { vista = b.dataset.vista; marco(); });
+  $$('.menu button').forEach(b => b.onclick = async () => {
+    vista = b.dataset.vista;
+    await Datos.cargar().catch(() => {});
+    marco();
+  });
   VISTAS[vista]();
 }
 
@@ -136,7 +146,7 @@ function vistaUsuarios() {
     <section class="tarjeta"><h2>Usuarios registrados (${lista.length})</h2><div class="tabla"><table>
     <thead><tr><th>Nombre</th><th>Cédula</th><th>Tipo</th><th>Curso</th><th></th></tr></thead><tbody>
     ${lista.map(u => `<tr><td>${esc(u.nombre)}</td><td>${esc(u.cedula)}</td><td>${ROLES[u.rol]}</td><td>${esc(u.curso || '-')}</td>
-      <td class="acciones"><button class="mini" data-clave="${u.id}">Clave</button>${u.id !== actual.id ? `<button class="mini peligro" data-borrar="${u.id}">Borrar</button>` : ''}</td></tr>`).join('')}
+      <td class="acciones">${u.id !== actual.id ? `<button class="mini peligro" data-borrar="${u.id}">Borrar</button>` : ''}</td></tr>`).join('')}
     </tbody></table></div></section>`;
 
   const form = $('#formUsuario');
@@ -148,27 +158,21 @@ function vistaUsuarios() {
     ev.preventDefault();
     const f = new FormData(form);
     const rol = f.get('rol');
-    const cedula = f.get('cedula').trim();
-    if (e.usuarios.some(u => u.cedula === cedula)) return avisar('Esa cédula ya está registrada', true);
-    const u = { id: Datos.nuevoId(), rol, cedula, nombre: f.get('nombre').trim(), clave: await Datos.cifrar(cedula, f.get('clave')) };
-    if (rol === 'estudiante') {
-      u.curso = normalizar(f.get('curso'));
-      if (!u.curso) return avisar('Escribe el curso del estudiante', true);
+    const datos = {
+      rol,
+      cedula: f.get('cedula').trim(),
+      nombre: f.get('nombre').trim(),
+      clave: f.get('clave'),
+      curso: rol === 'estudiante' ? normalizar(f.get('curso')) : ''
+    };
+    if (rol === 'estudiante' && !datos.curso) return avisar('Escribe el curso del estudiante', true);
+    try {
+      await Datos.crearUsuario(datos);
+      avisar('Usuario creado');
+      vistaUsuarios();
+    } catch (err) {
+      avisar(err.message, true);
     }
-    e.usuarios.push(u);
-    Datos.guardar();
-    avisar('Usuario creado');
-    vistaUsuarios();
-  });
-
-  $$('[data-clave]').forEach(b => b.onclick = async () => {
-    const nueva = prompt('Nueva clave (mínimo 6 caracteres):');
-    if (!nueva) return;
-    if (nueva.length < 6) return avisar('La clave es muy corta', true);
-    const u = e.usuarios.find(x => x.id === b.dataset.clave);
-    u.clave = await Datos.cifrar(u.cedula, nueva);
-    Datos.guardar();
-    avisar('Clave actualizada');
   });
 
   $$('[data-borrar]').forEach(b => b.onclick = () => {
@@ -225,36 +229,17 @@ function vistaMaterias() {
 }
 
 function vistaRespaldo() {
-  $('#contenido').innerHTML = `<section class="tarjeta"><h2>Respaldo de datos</h2>
-    <p>La información se guarda en el navegador de este dispositivo. Descarga un respaldo cada cierto tiempo, o para llevar los datos a otro equipo.</p>
-    <p><button id="exportar" class="boton">Descargar respaldo</button></p>
-    <label>Cargar un respaldo<input type="file" id="importar" accept="application/json,.json"></label></section>`;
+  $('#contenido').innerHTML = `<section class="tarjeta"><h2>Copia de los datos</h2>
+    <p>La información está guardada en línea y se comparte entre todos los dispositivos. Aquí puedes descargar una copia en un archivo, por si la necesitas.</p>
+    <p><button id="exportar" class="boton">Descargar copia</button></p></section>`;
 
   $('#exportar').onclick = () => {
     const url = URL.createObjectURL(new Blob([Datos.exportar()], { type: 'application/json' }));
     const a = document.createElement('a');
     a.href = url;
-    a.download = 'respaldo-asistencia-' + hoy() + '.json';
+    a.download = 'copia-asistencia-' + hoy() + '.json';
     a.click();
     URL.revokeObjectURL(url);
-  };
-
-  $('#importar').onchange = ev => {
-    const archivo = ev.target.files[0];
-    if (!archivo) return;
-    const lector = new FileReader();
-    lector.onload = () => {
-      try {
-        const datos = JSON.parse(lector.result);
-        if (!Array.isArray(datos.usuarios) || !datos.usuarios.some(u => u.rol === 'admin')) throw new Error('formato');
-        if (!confirm('Esto reemplaza todos los datos actuales. ¿Continuar?')) return;
-        Datos.reemplazar(datos);
-        salir();
-      } catch (err) {
-        avisar('El archivo no es un respaldo válido', true);
-      }
-    };
-    lector.readAsText(archivo);
   };
 }
 
@@ -270,12 +255,14 @@ function vistaCuenta() {
   $('#formCuenta').addEventListener('submit', async ev => {
     ev.preventDefault();
     const f = new FormData(ev.target);
-    if (actual.clave !== await Datos.cifrar(actual.cedula, f.get('vieja'))) return avisar('La clave actual no es correcta', true);
     if (f.get('nueva') !== f.get('nueva2')) return avisar('Las claves nuevas no coinciden', true);
-    actual.clave = await Datos.cifrar(actual.cedula, f.get('nueva'));
-    Datos.guardar();
-    ev.target.reset();
-    avisar('Clave actualizada');
+    try {
+      await Datos.cambiarClave(f.get('vieja'), f.get('nueva'));
+      ev.target.reset();
+      avisar('Clave actualizada');
+    } catch (err) {
+      avisar(err.message, true);
+    }
   });
 }
 
@@ -310,7 +297,7 @@ function vistaAsistencia() {
     ev.preventDefault();
     const e = Datos.e;
     e.asistencia = e.asistencia.filter(a => !(a.materiaId === m.id && a.fecha === sel.fecha));
-    alumnos.forEach(a => e.asistencia.push({ materiaId: m.id, fecha: sel.fecha, estudianteId: a.id, estado: new FormData(form).get('e_' + a.id) }));
+    alumnos.forEach(a => e.asistencia.push({ id: m.id + '_' + sel.fecha + '_' + a.id, materiaId: m.id, fecha: sel.fecha, estudianteId: a.id, estado: new FormData(form).get('e_' + a.id) }));
     Datos.guardar();
     avisar('Asistencia guardada');
   });
