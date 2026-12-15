@@ -21,6 +21,17 @@ const hoy = () => {
 };
 const normalizar = t => t.trim().replace(/\s+/g, ' ').toUpperCase();
 const porNombre = (a, b) => a.nombre.localeCompare(b.nombre, 'es');
+const porCurso = (a, b) => a.curso.localeCompare(b.curso, 'es') || a.nombre.localeCompare(b.nombre, 'es');
+const docenteDe = id => (Datos.e.usuarios.find(u => u.id === id) || { nombre: 'Sin asignar' }).nombre;
+
+function cursosExistentes() {
+  const todos = new Set();
+  Datos.e.materias.forEach(m => { if (m.curso) todos.add(m.curso); });
+  Datos.e.usuarios.forEach(u => { if (u.rol === 'estudiante' && u.curso) todos.add(u.curso); });
+  return Array.from(todos).sort((a, b) => a.localeCompare(b, 'es'));
+}
+
+const listaCursosHtml = () => `<datalist id="listaCursos">${cursosExistentes().map(c => `<option value="${esc(c)}"></option>`).join('')}</datalist>`;
 const fmt = n => (n == null ? '-' : n.toFixed(2));
 const promedio = lista => {
   const v = lista.filter(n => n !== '' && n != null && !isNaN(n)).map(Number);
@@ -133,13 +144,13 @@ function sinDatos(texto) {
 
 function vistaUsuarios() {
   const e = Datos.e;
-  const lista = e.usuarios.slice().sort((a, b) => a.rol.localeCompare(b.rol) || porNombre(a, b));
+  const lista = e.usuarios.slice().sort((a, b) => a.rol.localeCompare(b.rol) || (a.curso || '').localeCompare(b.curso || '', 'es') || porNombre(a, b));
   $('#contenido').innerHTML = `<section class="tarjeta"><h2>Nuevo usuario</h2>
     <form id="formUsuario" class="rejilla">
       <label>Tipo<select name="rol"><option value="estudiante">Estudiante</option><option value="docente">Docente</option><option value="admin">Administrador</option></select></label>
       <label>Cédula (será su usuario)<input name="cedula" inputmode="numeric" pattern="[0-9]{6,13}" required></label>
       <label class="ancho">Nombre completo<input name="nombre" required></label>
-      <label id="campoCurso">Curso<input name="curso" placeholder="Ej: 3RO BT A"></label>
+      <label id="campoCurso">Curso<input name="curso" list="listaCursos" placeholder="Ej: 3RO BT A" autocomplete="off">${listaCursosHtml()}</label>
       <label>Clave inicial<input name="clave" minlength="6" required></label>
       <div class="ancho"><button class="boton">Crear usuario</button></div>
     </form></section>
@@ -196,7 +207,7 @@ function vistaMaterias() {
   $('#contenido').innerHTML = `<section class="tarjeta"><h2>Nueva materia</h2>
     <form id="formMateria" class="rejilla">
       <label>Materia<input name="nombre" required></label>
-      <label>Curso<input name="curso" placeholder="Ej: 3RO BT A" required></label>
+      <label>Curso<input name="curso" list="listaCursos" placeholder="Ej: 3RO BT A" autocomplete="off" required>${listaCursosHtml()}</label>
       <label class="ancho">Docente<select name="docente" required>
         ${docentes.length ? docentes.map(d => `<option value="${d.id}">${esc(d.nombre)}</option>`).join('') : '<option value="">Primero crea un docente</option>'}
       </select></label>
@@ -204,7 +215,7 @@ function vistaMaterias() {
     </form></section>
     <section class="tarjeta"><h2>Materias (${e.materias.length})</h2>
     ${e.materias.length ? `<div class="tabla"><table><thead><tr><th>Materia</th><th>Curso</th><th>Docente</th><th></th></tr></thead><tbody>
-      ${e.materias.map(m => `<tr><td>${esc(m.nombre)}</td><td>${esc(m.curso)}</td><td>${esc(nombreDocente(m.docenteId))}</td>
+      ${e.materias.slice().sort(porCurso).map(m => `<tr><td>${esc(m.nombre)}</td><td>${esc(m.curso)}</td><td>${esc(nombreDocente(m.docenteId))}</td>
       <td><button class="mini peligro" data-borrar="${m.id}">Borrar</button></td></tr>`).join('')}</tbody></table></div>` : '<p class="vacio">Aún no hay materias.</p>'}
     </section>`;
 
@@ -229,44 +240,58 @@ function vistaMaterias() {
   });
 }
 
-function datosInforme() {
+let filtroCurso = 'todos';
+
+function informeCurso(curso) {
   const e = Datos.e;
+  const ms = e.materias.filter(m => m.curso === curso).sort(porCurso);
+  const ids = ms.map(m => m.id);
+  const alumnos = e.usuarios.filter(u => u.rol === 'estudiante' && u.curso === curso).sort(porNombre);
+  const materia = id => ms.find(m => m.id === id);
   const persona = id => e.usuarios.find(u => u.id === id) || { nombre: '(eliminado)', cedula: '' };
-  const materia = id => e.materias.find(m => m.id === id) || { nombre: '(eliminada)', curso: '' };
   const estados = { P: 'Presente', F: 'Falta', J: 'Justificada' };
 
-  const usuarios = e.usuarios.slice()
-    .sort((a, b) => a.rol.localeCompare(b.rol) || porNombre(a, b))
-    .map(u => [u.nombre, u.cedula, ROLES[u.rol], u.curso || '']);
-
-  const asistencia = e.asistencia.slice()
-    .sort((a, b) => b.fecha.localeCompare(a.fecha) || materia(a.materiaId).nombre.localeCompare(materia(b.materiaId).nombre, 'es'))
+  const asistencia = e.asistencia.filter(a => ids.includes(a.materiaId))
+    .sort((a, b) => b.fecha.localeCompare(a.fecha)
+      || materia(a.materiaId).nombre.localeCompare(materia(b.materiaId).nombre, 'es')
+      || persona(a.estudianteId).nombre.localeCompare(persona(b.estudianteId).nombre, 'es'))
     .map(a => {
       const m = materia(a.materiaId);
-      const u = persona(a.estudianteId);
-      return [a.fecha, m.curso, m.nombre, u.nombre, u.cedula, estados[a.estado] || a.estado];
+      return [a.fecha, m.nombre, docenteDe(m.docenteId), persona(a.estudianteId).nombre, estados[a.estado] || a.estado];
     });
 
   const notas = [];
-  e.lecciones.slice().sort((a, b) => b.fecha.localeCompare(a.fecha)).forEach(l => {
+  e.lecciones.filter(l => ids.includes(l.materiaId)).sort((a, b) => b.fecha.localeCompare(a.fecha)).forEach(l => {
     const m = materia(l.materiaId);
     Object.keys(l.notas || {}).forEach(id => {
-      notas.push([m.nombre, m.curso, l.titulo, l.fecha, persona(id).nombre, Number(l.notas[id]).toFixed(2)]);
+      notas.push([m.nombre, docenteDe(m.docenteId), l.titulo, l.fecha, persona(id).nombre, Number(l.notas[id]).toFixed(2)]);
     });
   });
 
   const resultados = [];
-  e.materias.forEach(m => estudiantesDe(m).forEach(u => {
+  ms.forEach(m => alumnos.forEach(u => {
     const p = promedio(notasDe(m.id, u.id));
-    resultados.push([m.nombre, m.curso, u.nombre, p == null ? '-' : p.toFixed(2), p == null ? 'Sin notas' : estadoNota(p, true)[0]]);
+    resultados.push([m.nombre, docenteDe(m.docenteId), u.nombre, p == null ? '-' : p.toFixed(2), p == null ? 'Sin notas' : estadoNota(p, true)[0]]);
   }));
 
   return [
-    { clave: 'usuarios', titulo: 'Usuarios', cols: ['Nombre', 'Cédula', 'Tipo', 'Curso'], filas: usuarios },
-    { clave: 'asistencia', titulo: 'Asistencia', cols: ['Fecha', 'Curso', 'Materia', 'Estudiante', 'Cédula', 'Estado'], filas: asistencia },
-    { clave: 'notas', titulo: 'Notas por lección', cols: ['Materia', 'Curso', 'Lección', 'Fecha', 'Estudiante', 'Nota'], filas: notas },
-    { clave: 'resultados', titulo: 'Resultados finales', cols: ['Materia', 'Curso', 'Estudiante', 'Promedio', 'Estado'], filas: resultados }
+    { clave: 'materias', titulo: 'Materias y docentes', cols: ['Materia', 'Docente'], filas: ms.map(m => [m.nombre, docenteDe(m.docenteId)]) },
+    { clave: 'estudiantes', titulo: 'Estudiantes', cols: ['Nombre', 'Cédula'], filas: alumnos.map(u => [u.nombre, u.cedula]) },
+    { clave: 'asistencia', titulo: 'Asistencia', cols: ['Fecha', 'Materia', 'Docente', 'Estudiante', 'Estado'], filas: asistencia },
+    { clave: 'notas', titulo: 'Notas por lección', cols: ['Materia', 'Docente', 'Lección', 'Fecha', 'Estudiante', 'Nota'], filas: notas },
+    { clave: 'resultados', titulo: 'Resultados finales', cols: ['Materia', 'Docente', 'Estudiante', 'Promedio', 'Estado'], filas: resultados }
   ];
+}
+
+function informePersonal() {
+  const e = Datos.e;
+  const filas = e.usuarios.filter(u => u.rol !== 'estudiante')
+    .sort((a, b) => a.rol.localeCompare(b.rol) || porNombre(a, b))
+    .map(u => {
+      const dicta = e.materias.filter(m => m.docenteId === u.id).sort(porCurso).map(m => m.nombre + ' (' + m.curso + ')').join(', ');
+      return [u.nombre, u.cedula, ROLES[u.rol], dicta || '-'];
+    });
+  return { clave: 'personal', titulo: 'Docentes y administradores', cols: ['Nombre', 'Cédula', 'Tipo', 'Materias que dicta'], filas };
 }
 
 function descargarCSV(nombre, cols, filas) {
@@ -285,18 +310,37 @@ function descargarCSV(nombre, cols, filas) {
 }
 
 function vistaRespaldo() {
-  const tablas = datosInforme();
-  $('#contenido').innerHTML = `<section class="tarjeta"><h2>Informes de los datos</h2>
-    <p>La información está guardada en línea y se comparte entre todos los dispositivos. Aquí puedes ver el informe completo, descargar cada tabla para abrirla en Excel o imprimirla y guardarla en PDF.</p>
-    <button class="boton noimprimir" onclick="window.print()">Imprimir o guardar como PDF</button></section>
-    ${tablas.map((t, i) => `<section class="tarjeta"><h2>${t.titulo} (${t.filas.length})</h2>
+  const cursos = cursosExistentes();
+  if (filtroCurso !== 'todos' && !cursos.includes(filtroCurso)) filtroCurso = 'todos';
+  const descargas = [];
+
+  const tabla = (t, prefijo) => {
+    const i = descargas.push({ nombre: prefijo + '-' + t.clave, cols: t.cols, filas: t.filas }) - 1;
+    return `<p><strong>${t.titulo} (${t.filas.length})</strong></p>
       <p class="noimprimir"><button class="mini" data-csv="${i}">Descargar para Excel</button></p>
       ${t.filas.length ? `<div class="tabla"><table><thead><tr>${t.cols.map(c => `<th>${c}</th>`).join('')}</tr></thead><tbody>
-        ${t.filas.map(f => `<tr>${f.map(c => `<td>${esc(c)}</td>`).join('')}</tr>`).join('')}</tbody></table></div>` : '<p class="vacio">Sin registros todavía.</p>'}</section>`).join('')}`;
+        ${t.filas.map(f => `<tr>${f.map(c => `<td>${esc(c)}</td>`).join('')}</tr>`).join('')}</tbody></table></div>` : '<p class="vacio">Sin registros todavía.</p>'}`;
+  };
 
+  const mostrar = filtroCurso === 'todos' ? cursos : [filtroCurso];
+  const secciones = mostrar.map(curso => {
+    const prefijo = curso.replace(/[^A-Za-z0-9]+/g, '-');
+    return `<section class="tarjeta"><h2>Curso ${esc(curso)}</h2>${informeCurso(curso).map(t => tabla(t, prefijo)).join('')}</section>`;
+  }).join('');
+  const personal = filtroCurso === 'todos' ? `<section class="tarjeta">${tabla(informePersonal(), 'personal')}</section>` : '';
+
+  $('#contenido').innerHTML = `<section class="tarjeta"><h2>Informes por curso</h2>
+    <p>Cada curso tiene su propia asistencia, sus notas y sus docentes. Si un docente da clases en varios cursos, aparece en cada uno.</p>
+    <div class="noimprimir"><label>Ver<select id="filtroCurso"><option value="todos">Todos los cursos</option>
+      ${cursos.map(c => `<option value="${esc(c)}" ${c === filtroCurso ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select></label>
+    <button class="boton" onclick="window.print()">Imprimir o guardar como PDF</button></div></section>
+    ${cursos.length ? secciones : '<section class="tarjeta"><p class="vacio">Todavía no hay cursos registrados.</p></section>'}
+    ${personal}`;
+
+  $('#filtroCurso').onchange = ev => { filtroCurso = ev.target.value; vistaRespaldo(); };
   $$('[data-csv]').forEach(b => b.onclick = () => {
-    const t = tablas[b.dataset.csv];
-    descargarCSV(t.clave, t.cols, t.filas);
+    const d = descargas[b.dataset.csv];
+    descargarCSV(d.nombre, d.cols, d.filas);
   });
 }
 
@@ -435,6 +479,7 @@ function leccionesEstudiante(ms) {
     const ls = Datos.e.lecciones.filter(l => l.materiaId === m.id).sort((a, b) => b.fecha.localeCompare(a.fecha));
     const p = promedio(notasDe(m.id, actual.id));
     return `<section class="tarjeta"><h2>${esc(m.nombre)}</h2>
+      <p class="datos">Curso: ${esc(m.curso)} · Docente: ${esc(docenteDe(m.docenteId))}</p>
       <p><strong>Promedio actual: ${fmt(p)}</strong></p>
       ${ls.length ? ls.map(l => {
         const n = (l.notas || {})[actual.id];
@@ -456,6 +501,7 @@ function vistaResumen() {
     const j = regs.filter(r => r.estado === 'J').length;
     const pct = regs.length ? Math.round((p + j) / regs.length * 100) : null;
     return `<section class="tarjeta"><h2>${esc(m.nombre)}</h2>
+      <p class="datos">Curso: ${esc(m.curso)} · Docente: ${esc(docenteDe(m.docenteId))}</p>
       ${pct == null ? '<p class="datos">Sin registros todavía</p>' : `<strong>${pct}% de asistencia</strong>
       <div class="barra-pct"><i style="width:${pct}%"></i></div>
       <p class="datos">Presente: ${p} · Faltas: ${f.length} · Justificadas: ${j}</p>
@@ -478,8 +524,8 @@ function vistaBoleta() {
 
   $('#contenido').innerHTML = `<section class="tarjeta"><h2>Boleta final</h2>
     <p><strong>${esc(actual.nombre)}</strong><br>Curso: ${esc(actual.curso)}</p>
-    <div class="tabla"><table><thead><tr><th>Materia</th><th>Lecciones calificadas</th><th>Promedio</th><th>Estado</th></tr></thead><tbody>
-    ${filas.map(f => { const [txt, c] = estadoNota(f.p, true); return `<tr><td>${esc(f.m.nombre)}</td><td>${f.lecciones.length}</td><td>${fmt(f.p)}</td><td><span class="etiqueta ${c}">${txt}</span></td></tr>`; }).join('')}
+    <div class="tabla"><table><thead><tr><th>Materia</th><th>Docente</th><th>Lecciones calificadas</th><th>Promedio</th><th>Estado</th></tr></thead><tbody>
+    ${filas.map(f => { const [txt, c] = estadoNota(f.p, true); return `<tr><td>${esc(f.m.nombre)}</td><td>${esc(docenteDe(f.m.docenteId))}</td><td>${f.lecciones.length}</td><td>${fmt(f.p)}</td><td><span class="etiqueta ${c}">${txt}</span></td></tr>`; }).join('')}
     </tbody></table></div>
     <p><strong>Resultado final: ${fmt(general)}</strong> <span class="etiqueta ${claseFinal}">${textoFinal}</span></p>
     <h2>Detalle de notas</h2>
